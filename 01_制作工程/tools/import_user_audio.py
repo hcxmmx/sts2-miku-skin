@@ -2,6 +2,7 @@
 import json
 import pathlib
 import shutil
+from voice_gain import voice_gain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / '00_用户素材/音频'
@@ -23,6 +24,7 @@ def main():
                'duration': entry['duration_seconds'],
                'playback_gain_db': entry.get('playback_gain_db', 0.0)}
         if entry['role'].startswith('melody_'):
+            row['playback_gain_db'] = voice_gain(source, -20.0)
             catalog['melodies'][entry['role'].removeprefix('melody_')] = row
         elif entry['role'] == 'heavy_candidate':
             catalog['heavy'].append(row)

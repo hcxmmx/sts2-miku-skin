@@ -17,15 +17,25 @@ namespace Hcxmmx.MikuSkin;
 
 internal static class CombatVfx
 {
-    private sealed class ImpactScope(Node2D skin, string trigger, object targets)
+    private sealed class ImpactScope(Node2D skin, string trigger, object targets, Type? retargetIterator = null)
     {
         internal readonly Node2D Skin = skin;
         internal readonly string Trigger = trigger;
-        internal readonly object Targets = targets;
         internal bool SoundPlayed;
         internal bool Handled;
+
+        internal bool Matches(object candidate) =>
+            ReferenceEquals(targets, candidate) || retargetIterator != null && candidate?.GetType() == retargetIterator;
     }
 
+    private delegate Task<IEnumerable<DamageResult>> RitsuDamageCall(PlayerChoiceContext choiceContext,
+        IEnumerable<DamageTargetData>? targets, decimal amount, ValueProp props, Creature? dealer,
+        CardModel? cardSource, CardPlay? cardPlay, ModifyDamageHookType hookType,
+        AttackCommand command, int hitIndex, decimal hitCount);
+
+    private sealed record RitsuDamageAdapter(RitsuDamageCall Call, Type RetargetIterator);
+
+    private static RitsuDamageAdapter? _ritsuDamage;
     private static readonly AsyncLocal<ImpactScope?> Hitting = new();
     private static readonly ConditionalWeakTable<DamageResult, object> Handled = new();
     private static readonly ConditionalWeakTable<DamageResult, object> Blocked = new();
@@ -48,19 +58,26 @@ internal static class CombatVfx
     internal static void Prepare(AttackCommand command)
     {
         if (Skin(command) == null) return;
+        bool replaceAudio = !UserAudio.UseNativeAudio;
         // Replace generic effects while preserving card-specific effects.
-        foreach (var name in new[] { "_attackerSfx", "_tmpAttackerSfx" })
+        if (replaceAudio)
         {
-            var field = AccessTools.Field(typeof(AttackCommand), name);
-            if (GenericSound(field.GetValue(command) as string)) field.SetValue(command, null);
+            foreach (var name in new[] { "_attackerSfx", "_tmpAttackerSfx" })
+            {
+                var field = AccessTools.Field(typeof(AttackCommand), name);
+                var sound = field.GetValue(command) as string;
+                if (!UserAudio.ShootingVoice && sound == "event:/sfx/characters/fool/fool_shot") continue;
+                if (GenericSound(sound)) field.SetValue(command, null);
+            }
         }
         var vfx = command.HitVfx is VfxCmd.slashPath or VfxCmd.bluntPath or VfxCmd.heavyBluntPath ? null : command.HitVfx;
-        command.WithHitFx(vfx, GenericSound(command.HitSfx) ? null : command.HitSfx,
-            GenericSound(command.TmpHitSfx) ? null : command.TmpHitSfx);
+        command.WithHitFx(vfx, replaceAudio && GenericSound(command.HitSfx) ? null : command.HitSfx,
+            replaceAudio && GenericSound(command.TmpHitSfx) ? null : command.TmpHitSfx);
     }
 
     internal static bool ReplacesCharacterSound(Creature creature, string trigger) =>
-        trigger is "Attack" or "Cast" or "PowerUp" && Visuals.Skin(creature) != null;
+        !UserAudio.UseNativeAudio && (trigger == "Attack" || UserAudio.CharacterVoice && trigger is "Cast" or "PowerUp") &&
+        Visuals.Skin(creature) != null;
 
     internal static async Task TriggerAttack(Creature creature, string trigger, float delay)
     {
@@ -88,6 +105,46 @@ internal static class CombatVfx
         finally { Hitting.Value = previous; }
     }
 
+    internal static bool TryBindRitsuDamage(MethodInfo method)
+    {
+        if (!method.IsStatic || method.Name != "DamageWithAttackHitHooks" ||
+            method.DeclaringType?.FullName != "STS2RitsuLib.Combat.AttackHits.AttackHitHook" ||
+            method.ReturnType != typeof(Task<IEnumerable<DamageResult>>) ||
+            !method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(
+                typeof(RitsuDamageCall).GetMethod("Invoke")!.GetParameters().Select(parameter => parameter.ParameterType)))
+            return false;
+
+        var retarget = AccessTools.Method(method.DeclaringType, "RetargetDamage")
+            ?.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType;
+        if (retarget == null) return false;
+        _ritsuDamage = new RitsuDamageAdapter(method.CreateDelegate<RitsuDamageCall>(), retarget);
+        return true;
+    }
+
+    internal static async Task<IEnumerable<DamageResult>> DealDamageWithRitsu(PlayerChoiceContext choiceContext,
+        IEnumerable<DamageTargetData>? targets, decimal amount, ValueProp props, Creature? dealer,
+        CardModel? cardSource, CardPlay? cardPlay, ModifyDamageHookType hookType,
+        AttackCommand command, int hitIndex, decimal hitCount)
+    {
+        var adapter = _ritsuDamage!;
+        var previous = Hitting.Value;
+        var skin = Skin(command);
+        Hitting.Value = null;
+        try
+        {
+            if (skin != null && targets != null && props.HasFlag(ValueProp.Move))
+            {
+                // RitsuLib either forwards a read-only list or passes its own retargeting iterator
+                // to CreatureCmd.Damage. Match both while excluding damage from unrelated hooks.
+                if (targets is not IReadOnlyList<DamageTargetData>) targets = Array.AsReadOnly(targets.ToArray());
+                Hitting.Value = new ImpactScope(skin, (string)Animation.GetValue(command)!, targets, adapter.RetargetIterator);
+            }
+            return await adapter.Call(choiceContext, targets, amount, props, dealer, cardSource, cardPlay, hookType,
+                command, hitIndex, hitCount);
+        }
+        finally { Hitting.Value = previous; }
+    }
+
     internal static bool ShouldBlock(DamageResult result, Creature? dealer, ValueProp props) =>
         result.WasFullyBlocked && result.UnblockedDamage == 0 && result.BlockedDamage > 0 &&
         dealer != null && !ReferenceEquals(dealer, result.Receiver) && props.HasFlag(ValueProp.Move) &&
@@ -105,7 +162,7 @@ internal static class CombatVfx
             }
         }
         var scope = Hitting.Value;
-        if (scope == null || !ReferenceEquals(scope.Targets, targets) || Handled.TryGetValue(result, out _) ||
+        if (scope == null || !scope.Matches(targets) || Handled.TryGetValue(result, out _) ||
             !(result.UnblockedDamage > 0 || result.OverkillDamage > 0 || result.WasFullyBlocked && result.BlockedDamage > 0))
             return result.WasFullyBlocked;
         try
@@ -127,8 +184,9 @@ internal static class CombatVfx
 
     internal static bool ReplacesDamageSound(object targets)
     {
+        if (UserAudio.UseNativeAudio) return false;
         var scope = Hitting.Value;
-        return scope != null && ReferenceEquals(scope.Targets, targets) && scope.Handled;
+        return scope != null && scope.Matches(targets) && scope.Handled;
     }
 
     internal static void Aim(Creature? source, Creature? target)
@@ -186,15 +244,17 @@ internal static class AttackPreparePatch
     private static void Prefix(AttackCommand __instance) => CombatVfx.Prepare(__instance);
 }
 
-// Run after King's wrappers and retain each existing call as the fallback.
+// Let other mods replace the native calls before selecting an animation or damage wrapper.
 // Harmony reapplies this ordering regardless of which mod initializes first.
 [HarmonyPatch]
 internal static class AttackDamagePatch
 {
-    private static MethodBase TargetMethod() => CombatPatchTargets.MoveNext(typeof(AttackCommand).GetMethod(nameof(AttackCommand.Execute))!);
+    private static MethodBase TargetMethod() => CombatPatchTargets.MoveNext(
+        AccessTools.DeclaredMethod(typeof(AttackCommand), "ExecuteInternal")
+        ?? typeof(AttackCommand).GetMethod(nameof(AttackCommand.Execute), BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!);
 
     [HarmonyPriority(Priority.Last)]
-    [HarmonyAfter("sts2.hcxmmx.king.visuals")]
+    [HarmonyAfter("sts2.hcxmmx.king.visuals", "com.ritsukage.sts2-RitsuLib.framework-core")]
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator, MethodBase __originalMethod)
     {
         var command = AccessTools.Field(__originalMethod.DeclaringType, "<>4__this");
@@ -203,6 +263,17 @@ internal static class AttackDamagePatch
         foreach (var instruction in instructions)
         {
             var method = instruction.operand as MethodInfo;
+            if (method?.DeclaringType?.FullName == "STS2RitsuLib.Combat.AttackHits.AttackHitHook" &&
+                method.Name == "DamageWithAttackHitHooks")
+            {
+                if (CombatVfx.TryBindRitsuDamage(method))
+                {
+                    damages++;
+                    instruction.operand = AccessTools.Method(typeof(CombatVfx), nameof(CombatVfx.DealDamageWithRitsu));
+                }
+                yield return instruction;
+                continue;
+            }
             bool king = method?.DeclaringType?.FullName == "Hcxmmx.KingMod.Scripts.KingWeaponAudio";
             bool damage = instruction.Calls(CombatPatchTargets.Damage) || king && method!.Name == "DealDamage";
             bool animation = instruction.Calls(trigger) || king && method!.Name == "TriggerAttack";
@@ -237,7 +308,9 @@ internal static class AttackDamagePatch
             tail.labels.Add(end);
             yield return tail;
         }
-        if (damages != 1 || animations != 1) throw new InvalidOperationException($"Attack call sites changed ({damages}, {animations}).");
+        // An unknown damage wrapper can keep its normal behavior without breaking mod initialization.
+        if (damages != 1 || animations != 1)
+            Console.WriteLine($"[MikuSkin] Unexpected attack call sites ({damages}, {animations}).");
     }
 }
 

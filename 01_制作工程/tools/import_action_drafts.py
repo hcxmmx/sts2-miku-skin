@@ -7,6 +7,7 @@ from copy import deepcopy
 import numpy as np
 
 from import_miku import ASSETS, ROOT, write_json
+from voice_gain import voice_gain
 
 
 def music_spectrum(row):
@@ -444,6 +445,19 @@ def main():
     idle['segments'][0]['duration'] = 1.4
     idle['body_duration'] = 1.4
     game_performances['stand'] = idle
+    voice_targets = {'Cast': -21.0, 'PowerUp': -21.0, 'Intro': -21.0,
+                     'Victory': -20.0, 'Hit': -23.0, 'Dead': -21.0}
+    for trigger, target in voice_targets.items():
+        for name in game_pools[trigger]:
+            performance = game_performances[name]
+            cues = list(performance.get('audio', []))
+            for segment in performance['segments']:
+                cues.extend(source['audio'].get(segment['action'], []))
+            paths = dict.fromkeys(path for cue in cues if cue['kind'] == 'voice' for path in cue['paths'])
+            performance['voice_gains'] = {
+                path: voice_gain(ASSETS.parent.parent / path.removeprefix('res://'), target)
+                for path in paths
+            }
     music_clips = deepcopy(combined_previews['combined_attack']['combat_effect']['clips'])
     music_clips.extend(music_spectrum(row) for group in light_groups[1:] for row in group['clips'])
     write_json(ASSETS / 'action_drafts.json', {

@@ -8,6 +8,10 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Saves;
 
 namespace Hcxmmx.MikuSkin;
@@ -20,6 +24,7 @@ public static class Entry
     {
         UserAudio.Load();
         new Harmony("hcxmmx.miku.visuals").PatchAll(typeof(Entry).Assembly);
+        ActiveScreenContext.Instance.Updated += Visuals.UpdateBattleDrawOrder;
         if (Engine.GetMainLoop() is SceneTree tree)
         {
             var script = ResourceLoader.Load<GDScript>("res://Miku_Hcxmmx/Runtime/BattleWarmup.gd");
@@ -36,13 +41,23 @@ public static class Entry
 [HarmonyPatch(typeof(NCreature), "AnimDie")]
 internal static class DeathPatch
 {
-    private static void Prefix(NCreature __instance) => Visuals.Trigger(__instance, "Dead");
+    private static void Prefix(NCreature __instance)
+    {
+        if (ArchitectEnding.IsArchitectVictoryActive && Visuals.Skin(__instance.Entity) is { } skin)
+        {
+            skin.Call("architect_teleport_exit");
+            return;
+        }
+        Visuals.Trigger(__instance, "Dead");
+    }
 }
 
 [HarmonyPatch(typeof(SfxCmd), nameof(SfxCmd.PlayDeath), new[] { typeof(Player) })]
 internal static class DeathSoundPatch
 {
-    private static bool Prefix(Player player) => Visuals.Skin(player.Creature) == null;
+    private static bool Prefix(Player player) =>
+        !(ArchitectEnding.IsArchitectVictoryActive && Visuals.Skin(player.Creature) != null) &&
+        (UserAudio.UseNativeAudio || !UserAudio.CharacterVoice || Visuals.Skin(player.Creature) == null);
 }
 
 [HarmonyPatch(typeof(NCreature), nameof(NCreature.StartReviveAnim))]
@@ -85,6 +100,33 @@ internal static class Visuals
     internal static Node2D? Skin(Creature? creature) => IsTarget(creature?.Player?.Character)
         ? creature?.GetCreatureNode()?.Visuals?.GetNodeOrNull<Node2D>(NodeName) : null;
 
+    private static bool InCombatScene(Node2D skin)
+    {
+        if (NOverlayStack.Instance?.Peek() is NGameOverScreen) return false;
+        if (NCombatRoom.Instance?.SceneContainer?.IsAncestorOf(skin) == true) return true;
+        for (Node? parent = skin.GetParent(); parent != null; parent = parent.GetParent())
+            if (parent.Name == "CombatSceneContainer") return true;
+        return false;
+    }
+
+    private static void SetBattleDrawOrder(Node2D skin)
+    {
+        // NCombatRoom puts its scene at -10, while CombatUi (card previews) and
+        // GlobalUi (overlays/rewards/map) render at 0. Keep MikuSkin anchored at
+        // -10 whenever she is inside the combat scene, and restore relative Z=0
+        // when reparented to NGameOverScreen.
+        bool inCombat = InCombatScene(skin);
+        skin.ZAsRelative = !inCombat;
+        skin.ZIndex = inCombat ? -10 : 0;
+    }
+
+    internal static void UpdateBattleDrawOrder()
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree) return;
+        foreach (var node in tree.GetNodesInGroup("miku_battles"))
+            if (node is Node2D skin) SetBattleDrawOrder(skin);
+    }
+
     internal static void Attach(NCreature creature)
     {
         if (!IsTarget(creature.Entity?.Player?.Character)) return;
@@ -100,14 +142,15 @@ internal static class Visuals
             if (skin == null) throw new InvalidOperationException("Battle scene could not load.");
             skin.Name = NodeName;
             visuals.AddChild(skin);
-            if (!skin.Call("configure", original, visuals.Bounds.Position, visuals.Bounds.Size,
-                !creature.Entity!.IsDead).AsBool())
-                throw new InvalidOperationException("Battle actor initialization failed.");
             var settings = SaveManager.Instance.SettingsSave;
             skin.Call("set_audio_policy", settings.VolumeMaster * settings.VolumeSfx,
                 SaveManager.Instance.PrefsSave.MuteInBackground, settings.VolumeMaster * settings.VolumeBgm);
             UserAudio.Attach(skin);
-            GD.Print($"[MikuSkin] Attached to {creature.Entity.Player?.NetId}, bounds={visuals.Bounds}.");
+            if (!skin.Call("configure", original, visuals.Bounds.Position, visuals.Bounds.Size,
+                !creature.Entity!.IsDead).AsBool())
+                throw new InvalidOperationException("Battle actor initialization failed.");
+            SetBattleDrawOrder(skin);
+            GD.Print($"[MikuSkin] Attached to {creature.Entity.Player?.NetId}, parent={visuals.GetPath()}.");
         }
         catch (Exception ex)
         {
@@ -137,5 +180,14 @@ internal static class AnimationPatch
     private static bool Prefix(NCreature __instance, string trigger) =>
         trigger != "Dead" || Visuals.Skin(__instance.Entity) == null;
 
-    private static void Postfix(NCreature __instance, string trigger) => Visuals.Trigger(__instance, trigger);
+    private static void Postfix(NCreature __instance, string trigger)
+    {
+        if (trigger == "Dead" && ArchitectEnding.IsArchitectVictoryActive &&
+            Visuals.Skin(__instance.Entity) is { } skin)
+        {
+            skin.Call("architect_teleport_exit");
+            return;
+        }
+        Visuals.Trigger(__instance, trigger);
+    }
 }

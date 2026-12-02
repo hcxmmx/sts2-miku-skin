@@ -21,6 +21,10 @@ internal static class UserAudio
     private static bool _lightEnabled = true;
     internal static float ClipVolume { get; private set; } = 1f;
     internal static bool ShootingImpactBoost { get; private set; }
+    internal static bool MelodyVoice { get; private set; } = true;
+    internal static bool ShootingVoice { get; private set; } = true;
+    internal static bool CharacterVoice { get; private set; } = true;
+    internal static bool UseNativeAudio { get; private set; }
 
     internal static void Load()
     {
@@ -30,6 +34,10 @@ internal static class UserAudio
             _lightEnabled = config.GetValue("audio", "light_clips", true).AsBool();
             ClipVolume = Mathf.Clamp(config.GetValue("audio", "clip_volume", 1f).AsSingle(), 0f, 1f);
             ShootingImpactBoost = config.GetValue("audio", "shooting_impact_boost", false).AsBool();
+            MelodyVoice = config.GetValue("audio", "melody_voice", true).AsBool();
+            ShootingVoice = config.GetValue("audio", "shooting_voice", true).AsBool();
+            CharacterVoice = config.GetValue("audio", "character_voice", true).AsBool();
+            UseNativeAudio = config.GetValue("audio", "use_native_audio", false).AsBool();
         }
     }
 
@@ -37,19 +45,27 @@ internal static class UserAudio
     {
         if (Engine.GetMainLoop() is not SceneTree tree) return;
         var skins = tree.GetNodesInGroup("miku_battles");
-        if (skins.Count == 0) return;
-        var settings = SaveManager.Instance.SettingsSave;
+        bool hasEndingBgm = ArchitectEnding.HasBgmNode;
+        if (skins.Count == 0 && !hasEndingBgm) return;
+        var save = SaveManager.Instance;
+        var settings = save?.SettingsSave;
+        if (settings == null) return;
         float master = setting == "SetMasterVol" ? value : settings.VolumeMaster;
         float sfx = setting == "SetSfxVol" ? value : settings.VolumeSfx;
         float bgm = setting == "SetBgmVol" ? value : settings.VolumeBgm;
+        bool muteBg = save?.PrefsSave?.MuteInBackground ?? false;
+        if (hasEndingBgm)
+            ArchitectEnding.SyncMix(master * bgm, muteBg);
         foreach (var skin in skins)
-            skin.Call("set_audio_policy", master * sfx, SaveManager.Instance.PrefsSave.MuteInBackground, master * bgm);
+            skin.Call("set_audio_policy", master * sfx, muteBg, master * bgm);
     }
 
     internal static void Attach(Node2D skin)
     {
         skin.Call("set_light_enabled", _lightEnabled);
         skin.Call("set_clip_mix", ClipVolume, ShootingImpactBoost);
+        skin.Call("set_voice_options", MelodyVoice, ShootingVoice, CharacterVoice);
+        skin.Call("set_native_audio", UseNativeAudio);
     }
 
     internal static bool LightClipsEnabled => _lightEnabled;
@@ -67,6 +83,23 @@ internal static class UserAudio
         SaveOptions();
     }
 
+    internal static void SetVoiceOptions(bool melody, bool shooting, bool character)
+    {
+        MelodyVoice = melody;
+        ShootingVoice = shooting;
+        CharacterVoice = character;
+        SaveOptions();
+    }
+
+    internal static void SetNativeAudio(bool enabled)
+    {
+        UseNativeAudio = enabled;
+        ArchitectEnding.SyncNativeAudio(enabled);
+        SaveOptions();
+        if (Engine.GetMainLoop() is not SceneTree tree) return;
+        foreach (var skin in tree.GetNodesInGroup("miku_battles")) skin.Call("set_native_audio", enabled);
+    }
+
     private static void SaveOptions()
     {
         var config = new ConfigFile();
@@ -76,6 +109,10 @@ internal static class UserAudio
         config.SetValue("audio", "light_clips", _lightEnabled);
         config.SetValue("audio", "clip_volume", ClipVolume);
         config.SetValue("audio", "shooting_impact_boost", ShootingImpactBoost);
+        config.SetValue("audio", "melody_voice", MelodyVoice);
+        config.SetValue("audio", "shooting_voice", ShootingVoice);
+        config.SetValue("audio", "character_voice", CharacterVoice);
+        config.SetValue("audio", "use_native_audio", UseNativeAudio);
         var error = config.Save(ConfigPath);
         if (error != Error.Ok) GD.PushWarning("[MikuSkin] Could not save audio options: " + error);
     }
@@ -88,7 +125,8 @@ internal static class UserAudio
 
     internal static void Melody(string sound, float volume, Node2D effect)
     {
-        if (effect.HasMeta(OwnerMeta) && GodotObject.InstanceFromId(effect.GetMeta(OwnerMeta).AsUInt64()) is Node2D skin)
+        if (!UseNativeAudio && effect.HasMeta(OwnerMeta) &&
+            GodotObject.InstanceFromId(effect.GetMeta(OwnerMeta).AsUInt64()) is Node2D skin)
         {
             var kind = effect switch { NWahVfx => "wah", NChoVfx => "cho", _ => "ki" };
             if (skin.Call("play_melody", kind).AsBool()) return;
@@ -98,12 +136,12 @@ internal static class UserAudio
 
     internal static void CardSound(string sound, float volume, CardModel card)
     {
-        if (Visuals.Skin(card.Owner.Creature) == null) SfxCmd.Play(sound, volume);
+        if (UseNativeAudio || Visuals.Skin(card.Owner.Creature) == null) SfxCmd.Play(sound, volume);
     }
 
     internal static void RetrieveSound(string sound, float volume, NImpaledArrowVfx effect)
     {
-        if (!effect.HasMeta(ImpaledNotePatch.NoteMeta)) SfxCmd.Play(sound, volume);
+        if (UseNativeAudio || !effect.HasMeta(ImpaledNotePatch.NoteMeta)) SfxCmd.Play(sound, volume);
     }
 }
 
@@ -169,10 +207,23 @@ internal static class RetrieveSoundPatch
     }
 }
 
-[HarmonyPatch(typeof(NCharacterSelectScreen), "SelectCharacter")]
+[HarmonyPatch]
 internal static class MusicOptionPatch
 {
-    private static void Postfix(NCharacterSelectScreen __instance, NCharacterSelectButton charSelectButton)
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        var standard = AccessTools.DeclaredMethod(typeof(NCharacterSelectScreen), nameof(NCharacterSelectScreen.SelectCharacter));
+        if (standard != null) yield return standard;
+        if (CharacterSelect.BlitzScreenType is { } blitzType)
+        {
+            var blitz = AccessTools.DeclaredMethod(blitzType, "SelectCharacter");
+            if (blitz != null) yield return blitz;
+        }
+    }
+
+    private static void Prefix(Control __instance) => CharacterSelect.HideIfActive(__instance);
+
+    private static void Postfix(Control __instance, NCharacterSelectButton charSelectButton)
     {
         CharacterSelect.Show(__instance, charSelectButton.Character, charSelectButton.IsLocked || charSelectButton.IsRandom);
     }

@@ -19,6 +19,7 @@ const StageGestureEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageGesture
 const StageBlockEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageBlockEffect.gd")
 const StageHitEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageHitEffect.gd")
 const StageDeathEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageDeathEffect.gd")
+const StageTeleportExitEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageTeleportExitEffect.gd")
 const StageFluteEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageFluteEffect.gd")
 const StageVictoryEffectScript = preload("res://Miku_Hcxmmx/Runtime/StageVictoryEffect.gd")
 const StagePointEffectScript = preload("res://Miku_Hcxmmx/Runtime/StagePointEffect.gd")
@@ -135,6 +136,37 @@ func load_game() -> void:
 		return
 	var data := load_draft_data()
 	catalog.performances.merge(data.game_performances, true)
+	catalog.performances["game_architect_point"] = {
+		"label": "Ending · 指向展示",
+		"segments": [
+			{"action": "", "clip": "show", "duration": 1.0},
+		],
+		"repeat": false,
+		"tail_loop_index": -1,
+		"audio": [],
+		"effects": {"events": []},
+		"combat_effect": {
+			"kind": "stage_ambient",
+			"textures": {"glow": catalog.performances.sts2_shootBow.combat_effect.textures.glow},
+		},
+	}
+	catalog.performances["game_architect_teleport"] = {
+		"label": "Ending · 建筑师传送退场",
+		"segments": [
+			{"action": "", "clip": "winpose", "duration": 1.7},
+			{"action": "", "clip": "draft_victory_hold", "duration": 0.8},
+		],
+		"repeat": false,
+		"tail_loop_index": -1,
+		"audio": [],
+		"effects": {"events": []},
+		"combat_effect": {
+			"kind": "stage_teleport_exit",
+			"hit": 0.45,
+			"body_duration": 2.4,
+			"textures": {"glow": catalog.performances.sts2_shootBow.combat_effect.textures.glow},
+		},
+	}
 	catalog.game_pools = data.game_pools
 	catalog.music_clips = data.music_clips
 
@@ -236,6 +268,8 @@ func play(name: String, repeat := false, preserve_audio := false, keep_effect_ta
 					combat_effect = StageHitEffectScript.new()
 				elif performance.combat_effect.kind == "stage_death":
 					combat_effect = StageDeathEffectScript.new()
+				elif performance.combat_effect.kind == "stage_teleport_exit":
+					combat_effect = StageTeleportExitEffectScript.new()
 				elif performance.combat_effect.kind == "stage_flute":
 					combat_effect = StageFluteEffectScript.new()
 				elif performance.combat_effect.kind == "stage_victory":
@@ -253,7 +287,7 @@ func play(name: String, repeat := false, preserve_audio := false, keep_effect_ta
 				else:
 					combat_effect = ActionEffectScript.new() if custom else CombatEffectScript.new()
 				add_child(combat_effect)
-				combat_effect.configure(performance.combat_effect)
+				combat_effect.configure(performance.combat_effect.duplicate(true))
 				if shared_music_stage != null:
 					combat_effect.set_meta("stage_material", shared_music_stage.material)
 				combat_effect.set_meta("pool_key", "combat:" + name)
@@ -445,7 +479,7 @@ func _render_effect_batch(events: Array, instances: Dictionary, custom_effect: N
 				add_child(instance)
 				instance.configure(event.effect)
 				instance.set_meta("pool_key", "baked:" + event.effect)
-			instance.z_index = -2 if int(event.layer) in [1, 2, 4] else 2
+			instance.z_index = (0 if body.z_index > 0 else -2) if int(event.layer) in [1, 2, 4] else 2
 			instances[index] = instance
 		if not instances.has(index):
 			continue
@@ -527,7 +561,9 @@ func refresh_pose() -> void:
 
 func _play_cue(cue: Dictionary) -> void:
 	var kind: String = cue.kind
-	if (kind == "voice" and not voice_enabled) or (kind == "sfx" and not sfx_enabled):
+	if kind == "voice" and not voice_enabled and (not is_instance_valid(audio_coordinator) or not cue.get("exclusive_heavy", false)):
+		return
+	if kind == "sfx" and not sfx_enabled:
 		return
 	if is_instance_valid(audio_coordinator) and not audio_coordinator.allow_cue(cue):
 		return
@@ -543,6 +579,8 @@ func _play_cue(cue: Dictionary) -> void:
 	player.stream = audio_streams[path]
 	var gain := linear_to_db(maxf(0.0001, float(cue.volume)))
 	gain += float(cue.get("gain_db_by_path", {}).get(path, 0.0))
+	if kind == "voice" and active_performance.get("voice_gains", {}).has(path):
+		gain = float(active_performance.voice_gains[path])
 	player.volume_db = (voice_volume_db if kind == "voice" else sfx_volume_db) + gain
 	player.set_meta("kind", kind)
 	player.set_meta("cue_gain", gain)

@@ -9,6 +9,7 @@ var sfx_gain := 1.0
 var background_muted := false
 var emphasis := 0.0
 var ended := false
+var native_audio := false
 var light := AudioStreamPlayer.new()
 var light_enabled := true
 var light_group: Dictionary = {}
@@ -20,6 +21,8 @@ var clip_volume := 1.0
 var light_fading := false
 var melody_queue: Array[String] = []
 var active_melody := ""
+var melody_enabled := true
+var shooting_voice_enabled := true
 var heavy: AudioStreamPlayer
 var heavy_mix := 1.0
 
@@ -53,7 +56,7 @@ func set_light_enabled(enabled: bool) -> void:
 
 
 func uses_light_clips() -> bool:
-	return light_enabled and not catalog.get("light_groups", []).is_empty()
+	return not native_audio and light_enabled and not catalog.get("light_groups", []).is_empty()
 
 
 func play_light() -> bool:
@@ -79,7 +82,7 @@ func play_light() -> bool:
 
 
 func enable_music(enabled: bool) -> bool:
-	if not enabled or ended:
+	if native_audio or not enabled or ended:
 		music.stop()
 		return false
 	if music.playing:
@@ -98,7 +101,7 @@ func enable_music(enabled: bool) -> bool:
 
 
 func play_melody(kind: String) -> bool:
-	if ended or not catalog.melodies.has(kind):
+	if native_audio or not melody_enabled or ended or not catalog.melodies.has(kind):
 		return false
 	var path: String = catalog.melodies[kind].path
 	if streams.get(path) == null:
@@ -133,7 +136,11 @@ func _heavy_playing() -> bool:
 
 
 func allow_cue(cue: Dictionary) -> bool:
-	return cue.kind != "voice" or cue.get("exclusive_heavy", false) or (not _heavy_playing() and melodies.is_empty())
+	if native_audio:
+		return false
+	if cue.get("exclusive_heavy", false):
+		return shooting_voice_enabled
+	return cue.kind != "voice" or (not _heavy_playing() and melodies.is_empty())
 
 
 func cue_started(player: AudioStreamPlayer) -> void:
@@ -169,7 +176,8 @@ func _apply_volume() -> void:
 	music.volume_db = linear_to_db(maxf(.0001, music_gain)) + emphasis * float(catalog.get("emphasis_db", 3.0))
 	music.volume_linear = 0.0 if background_muted or music_gain <= 0 else db_to_linear(music.volume_db)
 	for player: AudioStreamPlayer in melodies:
-		player.volume_linear = 0.0 if background_muted else sfx_gain
+		var gain := db_to_linear(float(catalog.melodies[active_melody].get("playback_gain_db", 0.0)))
+		player.volume_linear = 0.0 if background_muted else sfx_gain * gain * clip_volume
 	light.volume_linear = 0.0 if background_muted else sfx_gain * clip_volume * light_clip_gain * light_gain
 	if _heavy_playing():
 		var gain := clip_volume * heavy_mix
@@ -179,6 +187,10 @@ func _apply_volume() -> void:
 
 func finish() -> void:
 	ended = true
+	stop_custom_audio()
+
+
+func stop_custom_audio() -> void:
 	music.stop()
 	light.stop()
 	light_fading = false

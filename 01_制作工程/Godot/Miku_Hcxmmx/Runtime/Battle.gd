@@ -27,6 +27,7 @@ var mute_in_background := true
 var flashes: Array[Dictionary] = []
 var dead := false
 var combat_ended := false
+var architect_exited := false
 var battle_audio: Node
 var music_gain := 1.0
 var _last_audio_mix := Vector3(-1, -1, -1)
@@ -42,9 +43,21 @@ signal music_finished
 func _enter_tree() -> void:
 	# Game-over presentation reparents the existing visuals, without running _ready again.
 	if configured:
+		if not z_as_relative and not _in_combat_scene():
+			z_as_relative = true
+			z_index = 0
 		if not RenderingServer.frame_pre_draw.is_connected(_hide_original):
 			RenderingServer.frame_pre_draw.connect(_hide_original)
 		_hide_original()
+
+
+func _in_combat_scene() -> bool:
+	var node := get_parent()
+	while node != null:
+		if node.name == "CombatSceneContainer":
+			return true
+		node = node.get_parent()
+	return false
 
 
 func _ready() -> void:
@@ -53,6 +66,11 @@ func _ready() -> void:
 	actor = warmup.acquire_actor() if warmup != null else null
 	if actor == null:
 		actor = ActorScript.new()
+		ActorScript.load_catalog()
+		actor.load_game()
+		actor.shared_music_stage = MusicStageScript.new()
+		actor.add_child(actor.shared_music_stage)
+		actor.shared_music_stage.configure(actor.catalog.performances.sts2_shootBow.combat_effect.textures.glow)
 	add_child(actor)
 	actor.load_game()
 	actor.position = Vector2.ZERO
@@ -112,7 +130,7 @@ func _hide_original() -> void:
 
 func handle_trigger(trigger: String) -> void:
 	_hide_original()
-	if not ACTIONS.has(trigger):
+	if architect_exited or not ACTIONS.has(trigger):
 		return
 	if dead or (combat_ended and trigger != "Dead"):
 		return
@@ -163,7 +181,53 @@ func _play_action(name: String) -> void:
 	_apply_audio()
 
 
+func _play_architect_action(action_name: String, return_idle: bool) -> void:
+	queued_action = ""
+	var prev_voice: bool = actor.voice_enabled
+	var prev_sfx: bool = actor.sfx_enabled
+	actor.voice_enabled = false
+	actor.sfx_enabled = false
+	_play_action(action_name)
+	actor.cues.clear()
+	actor.voice_enabled = prev_voice
+	actor.sfx_enabled = prev_sfx
+	actor.looping = false
+	actor.return_to_idle = return_idle
+
+
+func architect_greet() -> void:
+	if architect_exited or dead:
+		return
+	_play_architect_action("game_architect_point", true)
+
+
+func architect_cheer() -> void:
+	if architect_exited or dead:
+		return
+	if actor.sequence_name != "stand" and actor.sequence_name != "game_architect_point":
+		_play_architect_action("stand", true)
+
+
+func architect_sing() -> void:
+	if architect_exited or dead:
+		return
+	_play_architect_action("game_cast_original", true)
+
+
+func architect_teleport_exit() -> void:
+	if architect_exited:
+		return
+	architect_exited = true
+	dead = true
+	combat_ended = true
+	_hide_original()
+	_finish_audio()
+	_play_architect_action("game_architect_teleport", false)
+
+
 func finish_combat() -> void:
+	if architect_exited:
+		return
 	handle_trigger("Victory")
 
 
@@ -184,6 +248,19 @@ func set_light_enabled(enabled: bool) -> void:
 var shooting_impact_boost := false
 
 
+func set_voice_options(melody: bool, shooting: bool, character: bool) -> void:
+	battle_audio.melody_enabled = melody
+	battle_audio.shooting_voice_enabled = shooting
+	actor.voice_enabled = character
+
+
+func set_native_audio(enabled: bool) -> void:
+	battle_audio.native_audio = enabled
+	if enabled:
+		battle_audio.stop_custom_audio()
+		actor._stop_audio(false)
+
+
 func set_clip_mix(volume: float, impact_boost: bool) -> void:
 	battle_audio.set_clip_volume(volume)
 	shooting_impact_boost = impact_boost
@@ -201,7 +278,10 @@ func play_melody(kind: String) -> bool:
 func revive() -> void:
 	dead = false
 	combat_ended = false
+	architect_exited = false
 	battle_audio.ended = false
+	actor.body.visible = true
+	actor.body.material = null
 	_hide_original()
 	queued_action = ""
 	_play_action("stand")
@@ -258,7 +338,7 @@ func confirm_hit(trigger: String, target: Node2D, center: Vector2, layer: Node =
 			actor._play_cue(cue)
 		if hurt and is_instance_valid(body):
 			_flash_target(body)
-	effect.z_index = 10
+	effect.z_index = 0 if host.name == "CombatVfxContainer" else 10
 	effect.global_scale = global_scale.abs() * size_factor
 	effect.global_position = center
 	var origin: Array = actor.catalog.performances.sts2_shootBow.combat_effect.origin if trigger == "shootBow" else actor.catalog.performances.sts2_attack.combat_effect.hit_profile.origin

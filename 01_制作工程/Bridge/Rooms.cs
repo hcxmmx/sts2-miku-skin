@@ -1,11 +1,10 @@
-using System.Reflection;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom;
-using System.Reflection.Emit;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 
 namespace Hcxmmx.MikuSkin;
@@ -42,6 +41,44 @@ internal static class IdleRooms
         catch (Exception ex) { GD.PushWarning("[MikuSkin] Merchant idle: " + ex.Message); }
     }
 
+    internal static void Rest(NRestSiteCharacter character)
+    {
+        try
+        {
+            if (!Visuals.IsTarget(character.Player?.Character)) return;
+            if (character.GetNodeOrNull("MikuRestSprite") != null) return;
+            var spineNodes = new List<Node2D>();
+            foreach (var child in character.GetChildren())
+                if (child is Node2D node && node.GetClass() == "SpineSprite") spineNodes.Add(node);
+            // Older STS2 builds already render a Sprite2D using our same-path placeholder override.
+            if (spineNodes.Count == 0) return;
+            var texture = ResourceLoader.Load<Texture2D>("res://images/rooms/rest_sites/rest_site_fool_placeholder.png");
+            if (texture == null)
+            {
+                GD.PushWarning("[MikuSkin] Rest sitting texture missing.");
+                return;
+            }
+            foreach (var node in spineNodes)
+            {
+                node.Hide();
+                var color = node.Modulate;
+                color.A = 0f;
+                node.Modulate = color;
+            }
+            var sprite = new Sprite2D
+            {
+                Name = "MikuRestSprite",
+                Texture = texture,
+                Centered = true,
+                Position = new Vector2(-23.684f, -209.209f),
+                Scale = new Vector2(1.15024f, 1.15024f)
+            };
+            character.AddChild(sprite);
+            character.MoveChild(sprite, 0);
+        }
+        catch (Exception ex) { GD.PushWarning("[MikuSkin] Rest idle: " + ex.Message); }
+    }
+
     internal static void FakeMerchant(NCreatureVisuals visuals)
     {
         try
@@ -50,6 +87,7 @@ internal static class IdleRooms
             for (Node? parent = visuals.GetParent(); parent != null; parent = parent.GetParent())
                 if (parent is NFakeMerchant)
                 {
+                    GD.Print("[MikuSkin] Fake merchant visuals observed.");
                     Attach(visuals, "fake_merchant");
                     return;
                 }
@@ -64,41 +102,19 @@ internal static class MerchantIdlePatch
     private static void Postfix(NMerchantRoom __instance) => IdleRooms.Merchant(__instance);
 }
 
-[HarmonyPatch(typeof(NFakeMerchant), "AfterRoomIsLoaded")]
+[HarmonyPatch(typeof(CharacterModel), nameof(CharacterModel.CreateVisuals))]
 internal static class FakeMerchantIdlePatch
 {
-    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    private static void Postfix(CharacterModel __instance, NCreatureVisuals __result)
     {
-        var create = AccessTools.Method(typeof(CharacterModel), nameof(CharacterModel.CreateVisuals));
-        var observe = AccessTools.Method(typeof(FakeMerchantIdlePatch), nameof(ObserveCreated));
-        foreach (var instruction in instructions)
-        {
-            var method = instruction.operand as MethodInfo;
-            bool skinWrapper = method?.DeclaringType?.FullName is
-                "Hcxmmx.AKnightSkin.FakeMerchantIdlePatch" or
-                "Hcxmmx.SchneiderSkin.FakeMerchantIdlePatch";
-            bool wrappedCreation = skinWrapper && method!.IsStatic && method.Name == "CreateVisuals" &&
-                method.ReturnType == typeof(NCreatureVisuals) &&
-                method.GetParameters() is { Length: 1 } parameters && parameters[0].ParameterType == typeof(CharacterModel);
-            if (instruction.Calls(create) || wrappedCreation)
-            {
-                // Preserve the incoming creator, including another skin's wrapper.
-                // Keep its model beside the returned visuals for our observer.
-                yield return new CodeInstruction(OpCodes.Dup).MoveLabelsFrom(instruction).MoveBlocksFrom(instruction);
-                yield return instruction;
-                yield return new CodeInstruction(OpCodes.Call, observe);
-            }
-            else yield return instruction;
-        }
+        if (!Visuals.IsTarget(__instance) || !GodotObject.IsInstanceValid(__result)) return;
+        // Let the caller parent the visuals before checking whether they belong to the event.
+        Callable.From(() => IdleRooms.FakeMerchant(__result)).CallDeferred();
     }
+}
 
-    private static NCreatureVisuals ObserveCreated(CharacterModel model, NCreatureVisuals visuals)
-    {
-        if (Visuals.IsTarget(model) && GodotObject.IsInstanceValid(visuals))
-        {
-            GD.Print("[MikuSkin] Fake merchant visuals observed for " + model.Id.Entry);
-            Callable.From(() => IdleRooms.FakeMerchant(visuals)).CallDeferred();
-        }
-        return visuals;
-    }
+[HarmonyPatch(typeof(NRestSiteCharacter), nameof(NRestSiteCharacter._Ready))]
+internal static class RestIdlePatch
+{
+    private static void Postfix(NRestSiteCharacter __instance) => IdleRooms.Rest(__instance);
 }
