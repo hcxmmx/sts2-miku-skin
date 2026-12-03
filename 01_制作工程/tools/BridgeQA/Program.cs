@@ -68,8 +68,19 @@ harmonyType.GetMethod("PatchAll", [typeof(Assembly)])!.Invoke(harmony, [mod]);
 if (args.Contains("--miku-first")) PatchOtherMods();
 var patched = ((IEnumerable<MethodBase>)harmonyType.GetMethod("GetPatchedMethods")!.Invoke(harmony, null)!).ToArray();
 foreach (var method in patched) Console.WriteLine("PATCH " + method.DeclaringType!.FullName + "." + method.Name);
-var expectedHooks = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen") != null ? 50 : 45;
+var expectedHooks = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen") != null ? 55 : 50;
 if (patched.Length != expectedHooks) throw new Exception($"Expected {expectedHooks} bridge hooks, found " + patched.Length);
+foreach (var (typeName, methodName) in new[]
+{
+    ("NFoolCombatUi", "Initialize"),
+    ("NFoolCombatUi", "SetMelodyAmounts"),
+    ("NFoolCombatSymbol", "_Ready"),
+    ("NFoolCombatSymbol", "_Process"),
+    ("NFoolArrowUi", "_Ready"),
+})
+    if (!patched.Any(method => method.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Nodes.Combat." + typeName
+        && method.Name == methodName))
+        throw new Exception($"Expected combat HUD hook: {typeName}.{methodName}");
 foreach (var name in new[] { "OnRoomEnter", "LoadDialogue", "ShowSpeechBubble", "AnimPlayerAttackIfNecessary", "AnimArchitectAttackIfNecessary" })
     if (!patched.Any(method => method.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Models.Events.TheArchitect" && method.Name == name))
         throw new Exception("Expected Architect ending hook: " + name);
@@ -125,7 +136,7 @@ foreach (var target in patched.Where(method => method.Name == "RetrieveAndFree"
             && method.Name is "CardSound" or "RetrieveSound");
     if (wrappers != 1) throw new Exception("Expected one scoped sound wrapper: " + target);
 }
-Console.WriteLine("MIKU_BRIDGE_QA PASS JIT, thirty-two hooks, scoped damage, melodies, music option, death/revive/victory, scoped card/retrieval sounds");
+Console.WriteLine($"MIKU_BRIDGE_QA PASS JIT, {expectedHooks} hooks, combat HUD, scoped damage, melodies, music option, death/revive/victory, scoped card/retrieval sounds");
 var creatureType = game.GetType("MegaCrit.Sts2.Core.Entities.Creatures.Creature", true)!;
 var resultType = game.GetType("MegaCrit.Sts2.Core.Entities.Creatures.DamageResult", true)!;
 var propsType = game.GetType("MegaCrit.Sts2.Core.ValueProps.ValueProp", true)!;

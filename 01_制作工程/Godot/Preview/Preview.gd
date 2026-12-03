@@ -95,10 +95,13 @@ func _ready() -> void:
 	mode_selector.add_item("响应分配 · 身体动作")
 	mode_selector.add_item("动作与特效")
 	mode_selector.add_item("选人立绘 · ALICE")
+	mode_selector.add_item("战斗 HUD · 旋律与大葱")
 	mode_selector.select(6)
 	mode_selector.item_selected.connect(func(index: int):
 		if index == 7:
 			get_tree().change_scene_to_file("res://Preview/Portrait/PortraitPreview.tscn")
+		elif index == 8:
+			get_tree().change_scene_to_file("res://Preview/CombatHud/CombatHudPreview.tscn")
 		else:
 			_populate_actions())
 	controls.add_child(mode_selector)
