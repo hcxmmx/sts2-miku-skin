@@ -7,6 +7,13 @@ class RoomVisualFixture extends Node2D:
 		return Rect2(-100, -300, 200, 300)
 
 
+class DelayedRoomVisualFixture extends RoomVisualFixture:
+	var bounds_ready := false
+
+	func get_bounds() -> Rect2:
+		return super.get_bounds() if bounds_ready else Rect2()
+
+
 func _initialize() -> void:
 	call_deferred("run")
 
@@ -303,6 +310,22 @@ func run() -> void:
 	assert(rest.scale.x < 0)
 	rest.free()
 	assert(rest_original.visible and rest_original.modulate == Color.WHITE)
+	var delayed := DelayedRoomVisualFixture.new()
+	var delayed_color := Color(0.8, 0.9, 1.0, 0.7)
+	delayed.modulate = delayed_color
+	host.add_child(delayed)
+	var merchant: Node2D = load("res://Miku_Hcxmmx/RoomIdle.tscn").instantiate()
+	host.add_child(merchant)
+	assert(not merchant.configure([delayed], "merchant") and not merchant.visible)
+	merchant._process(0.05)
+	assert(merchant.is_processing() and not merchant.visible and delayed.visible)
+	assert(delayed.modulate == delayed_color)
+	delayed.bounds_ready = true
+	merchant._process(0.05)
+	assert(merchant.visible and not delayed.visible and merchant.body.texture != null)
+	merchant.free()
+	assert(delayed.visible and delayed.modulate == delayed_color)
+	delayed.free()
 	portrait.queue_free()
 	native_background.queue_free()
 	print("MIKU_INTEGRATION_OK actions=", count + 1, " warmup=true shared_stage=true pooled_effects=true concurrent_impacts=true multiblock=true death_revive=true portrait=true rooms=true")

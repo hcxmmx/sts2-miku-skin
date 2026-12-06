@@ -68,7 +68,7 @@ harmonyType.GetMethod("PatchAll", [typeof(Assembly)])!.Invoke(harmony, [mod]);
 if (args.Contains("--miku-first")) PatchOtherMods();
 var patched = ((IEnumerable<MethodBase>)harmonyType.GetMethod("GetPatchedMethods")!.Invoke(harmony, null)!).ToArray();
 foreach (var method in patched) Console.WriteLine("PATCH " + method.DeclaringType!.FullName + "." + method.Name);
-var expectedHooks = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen") != null ? 55 : 50;
+var expectedHooks = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen") != null ? 56 : 51;
 if (patched.Length != expectedHooks) throw new Exception($"Expected {expectedHooks} bridge hooks, found " + patched.Length);
 foreach (var (typeName, methodName) in new[]
 {
@@ -98,6 +98,9 @@ foreach (var (typeName, methodName) in new[]
 if (!patched.Any(method => method.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Nodes.RestSite.NRestSiteCharacter"
     && method.Name == "_Ready"))
     throw new Exception("Expected rest site character hook.");
+if (!patched.Any(method => method.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantCharacter"
+    && method.Name == "_Ready"))
+    throw new Exception("Expected merchant character hook.");
 var playerType = game.GetType("MegaCrit.Sts2.Core.Entities.Players.Player", true)!;
 if (!patched.Any(method => method.DeclaringType?.FullName == "MegaCrit.Sts2.Core.Commands.SfxCmd"
     && method.Name == "PlayDeath" && method.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual([playerType])))
