@@ -68,7 +68,14 @@ harmonyType.GetMethod("PatchAll", [typeof(Assembly)])!.Invoke(harmony, [mod]);
 if (args.Contains("--miku-first")) PatchOtherMods();
 var patched = ((IEnumerable<MethodBase>)harmonyType.GetMethod("GetPatchedMethods")!.Invoke(harmony, null)!).ToArray();
 foreach (var method in patched) Console.WriteLine("PATCH " + method.DeclaringType!.FullName + "." + method.Name);
+var melodyCommand = game.GetType("MegaCrit.Sts2.Core.Commands.MelodyCmd", true)!;
+bool commandMelodyAudio = melodyCommand.GetMethod("HasMelody", All) != null;
+var hudMelody = mod.GetType("Hcxmmx.MikuSkin.CombatHudMelodyAmountsPatch", true)!
+    .GetField("HasMelody", All)!.GetValue(null) as Delegate;
+if (hudMelody?.Method.Name != (commandMelodyAudio ? "HasMelody" : "PlayedThisTurn"))
+    throw new Exception("Combat HUD is not reading the game's active melody state.");
 var expectedHooks = game.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Blitz.NBlitzScreen") != null ? 56 : 51;
+if (commandMelodyAudio) expectedHooks -= 5;
 if (patched.Length != expectedHooks) throw new Exception($"Expected {expectedHooks} bridge hooks, found " + patched.Length);
 foreach (var (typeName, methodName) in new[]
 {
@@ -128,6 +135,19 @@ calls = instructions.Cast<object>().Select(instruction => instruction.GetType().
 foreach (var name in new[] { "ObserveResult", "ReplacesSpark", "ReplacesDamageSound" })
     if (calls.Count(method => method.DeclaringType?.Name == "CombatVfx" && method.Name == name) != 1)
         throw new Exception("Expected one resolved-impact wrapper: " + name);
+var melodyTargets = commandMelodyAudio
+    ? new[] { melodyCommand.GetMethod("PlayMelodyVfx", All)!.GetCustomAttribute<AsyncStateMachineAttribute>()!
+        .StateMachineType.GetMethod("MoveNext", All)! }
+    : new[] { "NWahVfx", "NChoVfx", "NKiVfx" }.Select(name =>
+        game.GetType("MegaCrit.Sts2.Core.Nodes.Vfx." + name, true)!.GetMethod("_Ready", All)!).ToArray();
+foreach (var target in melodyTargets)
+{
+    if (!patched.Contains(target)) throw new Exception("Expected melody sound hook: " + target);
+    var wrapper = commandMelodyAudio ? "CommandMelody" : "Melody";
+    var wrappers = ReadInstructions(target).Count(instruction => instruction.Operand is MethodInfo method
+        && method.DeclaringType?.Name == "UserAudio" && method.Name == wrapper);
+    if (wrappers != 1) throw new Exception("Expected one scoped melody sound wrapper: " + target);
+}
 foreach (var target in patched.Where(method => method.Name == "RetrieveAndFree"
     || method.DeclaringType?.FullName?.Contains("Models.Cards.") == true))
 {

@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Nodes.Audio;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
@@ -134,6 +135,16 @@ internal static class UserAudio
         SfxCmd.Play(sound, volume);
     }
 
+    internal static void CommandMelody(string sound, float volume, Creature creature, CardTag tag)
+    {
+        if (!UseNativeAudio && Visuals.Skin(creature) is { } skin)
+        {
+            var kind = tag switch { CardTag.Wah => "wah", CardTag.Cho => "cho", CardTag.Ki => "ki", _ => null };
+            if (kind != null && skin.Call("play_melody", kind).AsBool()) return;
+        }
+        SfxCmd.Play(sound, volume);
+    }
+
     internal static void CardSound(string sound, float volume, CardModel card)
     {
         if (UseNativeAudio || Visuals.Skin(card.Owner.Creature) == null) SfxCmd.Play(sound, volume);
@@ -242,6 +253,8 @@ internal static class NativeMusicVolumePatch
 [HarmonyPatch]
 internal static class MelodyOwnerPatch
 {
+    private static bool Prepare() => MelodySoundPatch.CommandTarget == null;
+
     private static IEnumerable<MethodBase> TargetMethods() => new[] { typeof(NWahVfx), typeof(NChoVfx), typeof(NKiVfx) }
         .Select(type => AccessTools.Method(type, "Create", [typeof(Creature)]));
     private static void Postfix(Creature creature, Node2D? __result) => UserAudio.TagMelody(creature, __result);
@@ -250,21 +263,45 @@ internal static class MelodyOwnerPatch
 [HarmonyPatch]
 internal static class MelodySoundPatch
 {
-    private static IEnumerable<MethodBase> TargetMethods() => new[] { typeof(NWahVfx), typeof(NChoVfx), typeof(NKiVfx) }
-        .Select(type => AccessTools.Method(type, "_Ready"));
+    private static readonly MethodInfo Play = AccessTools.Method(typeof(SfxCmd), nameof(SfxCmd.Play), [typeof(string), typeof(float)]);
+    internal static readonly MethodInfo? CommandTarget = FindCommandSoundTarget();
 
-    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    private static MethodInfo? FindCommandSoundTarget()
     {
-        var play = AccessTools.Method(typeof(SfxCmd), nameof(SfxCmd.Play), [typeof(string), typeof(float)]);
+        var method = AccessTools.Method(typeof(MelodyCmd), "PlayMelodyVfx", [typeof(Creature), typeof(CardTag)]);
+        if (method?.GetCustomAttribute<AsyncStateMachineAttribute>() == null) return null;
+        var target = CombatPatchTargets.MoveNext(method);
+        return PatchProcessor.GetOriginalInstructions(target).Any(instruction => instruction.Calls(Play)) ? target : null;
+    }
+
+    private static IEnumerable<MethodBase> TargetMethods() => CommandTarget is { } command
+        ? [command]
+        : new[] { typeof(NWahVfx), typeof(NChoVfx), typeof(NKiVfx) }.Select(type => AccessTools.Method(type, "_Ready"));
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
+    {
+        bool command = __originalMethod.Equals(CommandTarget);
+        var wrapper = AccessTools.Method(typeof(UserAudio), command ? nameof(UserAudio.CommandMelody) : nameof(UserAudio.Melody));
+        var creature = command ? AccessTools.Field(__originalMethod.DeclaringType, "creature") : null;
+        var tag = command ? AccessTools.Field(__originalMethod.DeclaringType, "cardTag") : null;
+        if (command && (creature?.FieldType != typeof(Creature) || tag?.FieldType != typeof(CardTag)))
+            throw new InvalidOperationException("Melody sound state fields changed.");
+
         int count = 0;
         foreach (var instruction in instructions)
         {
-            if (instruction.Calls(play))
+            if (instruction.Calls(Play))
             {
                 count++;
                 yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction);
+                if (command)
+                {
+                    yield return new CodeInstruction(OpCodes.Ldfld, creature);
+                    yield return new CodeInstruction(OpCodes.Ldarg_0);
+                    yield return new CodeInstruction(OpCodes.Ldfld, tag);
+                }
                 instruction.opcode = OpCodes.Call;
-                instruction.operand = AccessTools.Method(typeof(UserAudio), nameof(UserAudio.Melody));
+                instruction.operand = wrapper;
             }
             yield return instruction;
         }

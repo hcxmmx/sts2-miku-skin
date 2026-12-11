@@ -123,12 +123,16 @@ internal static class CombatHudInitializePatch
 internal static class CombatHudMelodyAmountsPatch
 {
     private static readonly FieldInfo PlayerField = AccessTools.Field(typeof(NFoolCombatUi), "_player");
+    private static readonly Func<Player, CardTag, bool>? HasMelody =
+        (AccessTools.Method(typeof(MelodyCmd), "HasMelody", [typeof(Player), typeof(CardTag)])
+            ?? AccessTools.Method(typeof(MelodyCmd), "PlayedThisTurn", [typeof(Player), typeof(CardTag)]))
+        ?.CreateDelegate<Func<Player, CardTag, bool>>();
 
     private static void Prefix(NFoolCombatUi __instance)
     {
         try
         {
-            if (!__instance.GetMeta(CombatHud.ActiveMeta, false).AsBool()) return;
+            if (HasMelody == null || !__instance.GetMeta(CombatHud.ActiveMeta, false).AsBool()) return;
             if (PlayerField.GetValue(__instance) is not Player player) return;
             var bow = __instance.GetNodeOrNull<Control>("Bow");
             var container = __instance.GetNodeOrNull<Control>("%SymbolContainer");
@@ -137,7 +141,7 @@ internal static class CombatHudMelodyAmountsPatch
             foreach (var symbol in container.GetChildren().OfType<NFoolCombatSymbol>())
             {
                 if (!symbol.Visible || !symbol.GetMeta(CombatHud.SymbolMeta, false).AsBool()) continue;
-                if (MelodyCmd.PlayedThisTurn(player, symbol.symbolType)) continue;
+                if (HasMelody(player, symbol.symbolType)) continue;
                 if (CombatHudSymbolReadyPatch.SymbolField.GetValue(symbol) is not TextureRect srcAvatar) continue;
                 if (CombatHudSymbolReadyPatch.GetBadgeShader() is not { } badgeShader) continue;
 
